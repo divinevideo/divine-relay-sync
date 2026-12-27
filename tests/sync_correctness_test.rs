@@ -722,19 +722,42 @@ async fn expired_source_events_count_toward_coverage_but_are_not_republished() {
     assert!(!delivered.contains_key(&expired.id));
 }
 
+#[cfg(unix)]
 #[test]
 fn active_process_lock_does_not_expire_during_a_long_sync() {
     let dir = TempDir::new().unwrap();
     let manager = StateManager::new(dir.path()).unwrap();
     let key = "generated-selection";
-    let _lock = manager.acquire_scope_lock(key).unwrap().unwrap();
+    // No guard is held here, so only the marker's live owner can refuse this.
     let contents = format!(
         "{}:{}:0",
         hostname::get().unwrap().to_string_lossy(),
-        std::process::id()
+        std::os::unix::process::parent_id()
     );
-    std::fs::write(dir.path().join(format!("{key}.lock")), contents).unwrap();
+    let marker = dir.path().join(format!("{key}.lock"));
+    std::fs::write(&marker, &contents).unwrap();
     assert!(manager.acquire_scope_lock(key).unwrap().is_none());
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), contents);
+}
+
+#[tokio::test]
+async fn run_refuses_a_selection_another_sync_already_holds() {
+    let source = Relay::start(Behavior::default()).await;
+    let dest = Relay::start(Behavior::default()).await;
+    source.seed(50);
+    let dir = TempDir::new().unwrap();
+    let opts = options(&source, &dest);
+    let lock = StateManager::new(dir.path())
+        .unwrap()
+        .acquire_scope_lock(&opts.state_key().unwrap())
+        .unwrap()
+        .unwrap();
+    let error = run(opts.clone(), &dir).await.unwrap_err();
+    assert!(error.message.contains("already running"));
+    assert!(dest.events.lock().unwrap().is_empty());
+    drop(lock);
+    run(opts, &dir).await.unwrap();
+    assert_eq!(dest.events.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
