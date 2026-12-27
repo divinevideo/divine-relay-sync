@@ -6,6 +6,9 @@ use crate::sync::RateLimiter;
 use nostr_sdk::prelude::*;
 use std::time::Duration;
 
+/// nostr-relay-pool 0.37 text for a connection lost while awaiting the OK.
+const SDK_DISCONNECTED: &str = "relay not connected (status changed)";
+
 /// Returns true for accepted events and false for explicit duplicates.
 pub async fn publish_event(
     relay: &Relay,
@@ -24,7 +27,14 @@ pub async fn publish_event(
                 return Ok(true);
             }
             Err(nostr_sdk::pool::relay::Error::EventNotPublished(reason)) => {
-                let kind = ErrorKind::from_relay_message(&reason);
+                // The SDK reports a dropped socket through the same variant as a
+                // relay rejection. The write was never answered, so retry it: a
+                // copy that did land comes back as an explicit duplicate.
+                let kind = if reason == SDK_DISCONNECTED {
+                    ErrorKind::RelayDisconnected
+                } else {
+                    ErrorKind::from_relay_message(&reason)
+                };
                 if kind == ErrorKind::Duplicate {
                     return Ok(false);
                 }

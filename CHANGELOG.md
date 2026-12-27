@@ -25,6 +25,7 @@
 - Retain received events for NIP-77 transfers, and keep active process locks even during long-running syncs.
 - Serialize lock recovery with a per-selection OS file lock (`.guard`), so two runs cannot both recover the same stale lock. Building now needs Rust 1.89 or newer; stop older clients before upgrading.
 - Count a rejected write as already delivered only when the destination answers with the `duplicate:` prefix; a reason that merely mentions "already have" now stops the run.
+- Retry a publish when the destination connection drops before it answers, instead of failing the run.
 - Checkpoint the run start time when `--until` lies in the future, so the next run still scans events created after this one.
 - Skip NIP-40-expired source events in timestamp mode instead of republishing them.
 - Connection failures now properly detected instead of silently proceeding

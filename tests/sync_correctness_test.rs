@@ -30,6 +30,7 @@ struct Behavior {
     drift_after_page: bool,
     auth_reply_noise: bool,
     reject_write_auth_required_once: bool,
+    disconnect_on_write_once: bool,
 }
 
 struct Relay {
@@ -188,6 +189,10 @@ impl Relay {
                                 replies.push(json!(["OK", event.id, true, ""]));
                             }
                             Some("EVENT") => {
+                                if behavior.disconnect_on_write_once {
+                                    options.lock().unwrap().disconnect_on_write_once = false;
+                                    return;
+                                }
                                 let event: Event = serde_json::from_value(v[1].clone()).unwrap();
                                 event.verify().unwrap();
                                 let mut db = stored.lock().unwrap();
@@ -758,6 +763,21 @@ async fn run_refuses_a_selection_another_sync_already_holds() {
     drop(lock);
     run(opts, &dir).await.unwrap();
     assert_eq!(dest.events.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn destination_disconnect_during_publish_is_retried() {
+    let source = Relay::start(Behavior::default()).await;
+    let dest = Relay::start(Behavior {
+        disconnect_on_write_once: true,
+        ..Default::default()
+    })
+    .await;
+    source.seed(50);
+    source.seed(51);
+    let dir = TempDir::new().unwrap();
+    run(options(&source, &dest), &dir).await.unwrap();
+    assert_eq!(dest.events.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
