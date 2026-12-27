@@ -36,6 +36,8 @@ pub struct SyncState {
 /// Lock guard that releases lock on drop
 pub struct LockGuard {
     path: PathBuf,
+    // Released only after Drop removes the owner marker.
+    _guard: File,
 }
 
 impl SyncState {
@@ -239,53 +241,51 @@ impl StateManager {
     pub fn acquire_scope_lock(&self, key: &str) -> Result<Option<LockGuard>, Error> {
         let lock_path = self.lock_path(key);
 
-        // Check for and remove stale locks
-        if lock_path.exists() && Self::is_lock_stale(&lock_path) {
-            let _ = fs::remove_file(&lock_path);
+        // Keep the guard inode stable. Unlinking it would let a second process
+        // lock a replacement while we still hold the original descriptor.
+        let guard = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path.with_extension("guard"))
+            .map_err(|e| Error::with_source(ErrorKind::StateError, "open scope guard", e))?;
+        match guard.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(Error::with_source(ErrorKind::StateError, "lock scope", e));
+            }
         }
 
-        // Try to create lock file exclusively
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-        {
-            Ok(mut file) => {
-                let hostname = hostname::get()
-                    .map(|h| h.to_string_lossy().to_string())
-                    .unwrap_or_else(|_| "unknown".to_string());
-                let pid = std::process::id();
-                let timestamp = now();
-
-                let lock_info = format!("{}:{}:{}", hostname, pid, timestamp);
-                file.write_all(lock_info.as_bytes()).map_err(|e| {
-                    Error::new(
-                        ErrorKind::StateError,
-                        format!("Failed to write lock file: {}", e),
-                    )
-                })?;
-
-                #[cfg(unix)]
-                {
-                    // Set lock file permissions to 600
-                    let perms = fs::Permissions::from_mode(0o600);
-                    file.set_permissions(perms).map_err(|e| {
-                        Error::new(
-                            ErrorKind::StateError,
-                            format!("Failed to set lock permissions: {}", e),
-                        )
-                    })?;
-                }
-
-                Ok(Some(LockGuard { path: lock_path }))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                // Lock already held
-                Ok(None)
-            }
-            Err(e) => Err(Error::new(
+        // Respect existing owner markers. Only the guard holder may recover
+        // a stale marker, and a crash during setup cannot leave an empty one.
+        if Self::is_lock_stale(&lock_path) {
+            fs::remove_file(&lock_path)
+                .map_err(|e| Error::with_source(ErrorKind::StateError, "remove stale owner", e))?;
+        }
+        let mut marker = tempfile::NamedTempFile::new_in(&self.state_dir)
+            .map_err(|e| Error::with_source(ErrorKind::StateError, "create lock marker", e))?;
+        let hostname = hostname::get()
+            .map_err(|e| Error::with_source(ErrorKind::StateError, "read hostname", e))?;
+        write!(
+            marker,
+            "{}:{}:{}",
+            hostname.to_string_lossy(),
+            std::process::id(),
+            now()
+        )
+        .map_err(|e| Error::with_source(ErrorKind::StateError, "write lock marker", e))?;
+        match marker.persist_noclobber(&lock_path) {
+            Ok(_) => Ok(Some(LockGuard {
+                path: lock_path,
+                _guard: guard,
+            })),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
+            Err(e) => Err(Error::with_source(
                 ErrorKind::StateError,
-                format!("Failed to create lock file: {}", e),
+                "publish lock marker",
+                e.error,
             )),
         }
     }

@@ -57,3 +57,39 @@ fn test_failure_logging() {
     let failures = manager.load_failures("source.com", "dest.com", &[], &[]).unwrap();
     assert_eq!(failures.len(), 2);
 }
+
+#[cfg(unix)]
+#[test]
+fn stale_owner_recovery_is_serialized_before_reading_the_marker() {
+    use std::sync::Barrier;
+    let dir = tempdir().unwrap();
+    let manager = StateManager::new(dir.path()).unwrap();
+    let marker = dir.path().join("recover.lock");
+    let host = hostname::get().unwrap();
+    let owner = std::process::Command::new("true").spawn().unwrap();
+    let pid = owner.id();
+    assert!(owner.wait_with_output().unwrap().status.success());
+    let stale = format!("{}:{pid}:0", host.to_string_lossy());
+    std::fs::write(&marker, &stale).unwrap();
+
+    // Simulate a first recoverer paused before removing the stale marker.
+    let guard = std::fs::File::create(dir.path().join("recover.guard")).unwrap();
+    guard.try_lock().unwrap();
+    assert!(manager.acquire_scope_lock("recover").unwrap().is_none());
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), stale);
+    drop(guard);
+
+    let start = Barrier::new(2);
+    let attempt = || {
+        start.wait();
+        manager.acquire_scope_lock("recover").unwrap()
+    };
+    std::thread::scope(|scope| {
+        let first = scope.spawn(attempt);
+        let second = attempt();
+        let first = first.join().unwrap();
+        assert_ne!(first.is_some(), second.is_some());
+        assert!(manager.acquire_scope_lock("recover").unwrap().is_none());
+    });
+    assert!(manager.acquire_scope_lock("recover").unwrap().is_some());
+}

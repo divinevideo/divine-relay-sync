@@ -335,6 +335,21 @@ async fn run(
     .await
 }
 
+// A persistent OS lock target is neither a checkpoint nor a leaked marker.
+// Keep detecting stray temp files and stale .lock files.
+fn state_files(dir: &std::path::Path) -> impl Iterator<Item = std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            if path.extension().is_some_and(|ext| ext == "guard") {
+                assert_eq!(std::fs::metadata(path).unwrap().len(), 0);
+                return false;
+            }
+            true
+        })
+}
+
 #[tokio::test]
 async fn capped_equal_timestamp_cannot_report_success_or_save_progress() {
     let source = Relay::start(Behavior {
@@ -347,7 +362,7 @@ async fn capped_equal_timestamp_cannot_report_success_or_save_progress() {
     source.seed(50);
     let dir = TempDir::new().unwrap();
     assert!(run(options(&source, &dest), &dir).await.is_err());
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert_eq!(state_files(dir.path()).count(), 0);
 }
 
 #[tokio::test]
@@ -357,10 +372,7 @@ async fn filtered_run_saves_progress_and_repeated_run_keeps_same_second_events()
     source.seed(100);
     let dir = TempDir::new().unwrap();
     run(options(&source, &dest), &dir).await.unwrap();
-    let files: Vec<_> = std::fs::read_dir(dir.path())
-        .unwrap()
-        .map(|f| f.unwrap().path())
-        .collect();
+    let files: Vec<_> = state_files(dir.path()).collect();
     assert_eq!(files.len(), 1);
     let state: Value = serde_json::from_slice(&std::fs::read(&files[0]).unwrap()).unwrap();
     assert_eq!(state["events_synced"], 1);
@@ -403,7 +415,7 @@ async fn approximate_or_unsupported_counts_do_not_advance_state() {
         source.seed(50);
         let dir = TempDir::new().unwrap();
         assert!(run(options(&source, &dest), &dir).await.is_err());
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert_eq!(state_files(dir.path()).count(), 0);
     }
 }
 
@@ -414,12 +426,7 @@ async fn failed_publish_preserves_checkpoint_and_retry_delivers_missing_event() 
     source.seed(100);
     let dir = TempDir::new().unwrap();
     run(options(&source, &dest), &dir).await.unwrap();
-    let checkpoint = std::fs::read_dir(dir.path())
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let checkpoint = state_files(dir.path()).next().unwrap();
     let before = std::fs::read(&checkpoint).unwrap();
     source.seed(100);
     dest.behavior.lock().unwrap().reject_write = true;
@@ -441,7 +448,7 @@ async fn disconnect_before_eose_is_not_a_complete_scan() {
     source.seed(50);
     let dir = TempDir::new().unwrap();
     assert!(run(options(&source, &dest), &dir).await.is_err());
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert_eq!(state_files(dir.path()).count(), 0);
 }
 
 #[tokio::test]
@@ -474,7 +481,7 @@ async fn cancellation_during_count_stops_without_checkpointing() {
             .unwrap()
             .is_err()
     );
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert_eq!(state_files(dir.path()).count(), 0);
 }
 
 #[tokio::test]
@@ -488,7 +495,7 @@ async fn dry_run_does_not_checkpoint_and_epoch_events_are_not_skipped() {
     opts.dry_run = true;
     assert_eq!(run(opts, &dir).await.unwrap().events_synced, 2);
     assert!(dest.events.lock().unwrap().is_empty());
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert_eq!(state_files(dir.path()).count(), 0);
     run(options(&source, &dest), &dir).await.unwrap();
     assert_eq!(dest.events.lock().unwrap().len(), 2);
 }
@@ -569,9 +576,7 @@ async fn cli_returns_nonzero_for_incomplete_timestamp_scan() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("incomplete timestamp sync"));
     assert_eq!(
-        std::fs::read_dir(dir.path().join(".relay-sync-state"))
-            .unwrap()
-            .count(),
+        state_files(&dir.path().join(".relay-sync-state")).count(),
         0
     );
 }
@@ -587,7 +592,7 @@ async fn selection_changes_do_not_reuse_a_completed_checkpoint() {
     assert_eq!(run(opts, &dir).await.unwrap().events_filtered, 1);
     run(options(&source, &dest), &dir).await.unwrap();
     assert_eq!(dest.events.lock().unwrap().len(), 1);
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    assert_eq!(state_files(dir.path()).count(), 2);
 }
 
 #[tokio::test]
@@ -599,12 +604,7 @@ async fn incomplete_refresh_preserves_existing_checkpoint() {
     source.seed(100);
     let dir = TempDir::new().unwrap();
     run(options(&source, &dest), &dir).await.unwrap();
-    let checkpoint = std::fs::read_dir(dir.path())
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let checkpoint = state_files(dir.path()).next().unwrap();
     let before = std::fs::read(&checkpoint).unwrap();
     source.behavior.lock().unwrap().approximate = true;
     assert!(run(options(&source, &dest), &dir).await.is_err());
@@ -656,7 +656,7 @@ async fn count_drift_between_req_and_eose_verification_fails_closed() {
     let dir = TempDir::new().unwrap();
     assert!(run(options(&source, &dest), &dir).await.is_err());
     assert!(dest.events.lock().unwrap().is_empty());
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert_eq!(state_files(dir.path()).count(), 0);
 }
 
 #[tokio::test]
@@ -677,12 +677,7 @@ async fn negentropy_transfers_received_events_and_propagates_failure() {
     let result = run(options(&source, &dest), &dir).await.unwrap();
     assert_eq!(result.mode, relay_sync::sync::engine::SyncMode::Negentropy);
     assert_eq!(dest.events.lock().unwrap().len(), 2);
-    let checkpoint = std::fs::read_dir(dir.path())
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let checkpoint = state_files(dir.path()).next().unwrap();
     let before = std::fs::read(&checkpoint).unwrap();
     source.behavior.lock().unwrap().reject_negentropy = true;
     assert!(run(options(&source, &dest), &dir).await.is_err());
@@ -775,7 +770,7 @@ async fn negentropy_missing_downloads_cannot_checkpoint_success() {
     source.seed(50);
     let dir = TempDir::new().unwrap();
     assert!(run(options(&source, &dest), &dir).await.is_err());
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert_eq!(state_files(dir.path()).count(), 0);
 }
 
 #[tokio::test]
@@ -794,7 +789,7 @@ async fn missing_count_response_times_out_without_checkpoint() {
     .await
     .unwrap();
     assert!(result.unwrap_err().message.contains("COUNT timed out"));
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert_eq!(state_files(dir.path()).count(), 0);
 }
 
 #[tokio::test]
