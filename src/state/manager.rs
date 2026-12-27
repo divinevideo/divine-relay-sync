@@ -283,7 +283,17 @@ impl StateManager {
                 path: lock_path,
                 _guard: guard,
             })),
-            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Nobody holds the guard, so this may be a leftover that only a
+                // person can clear. Its file name is a hash; say which it is.
+                tracing::warn!(
+                    "Lock marker {} names owner {}, which cannot be confirmed dead; \
+                     delete it if that sync is no longer running",
+                    lock_path.display(),
+                    fs::read_to_string(&lock_path).unwrap_or_else(|_| "unknown".to_string())
+                );
+                Ok(None)
+            }
             Err(e) => Err(Error::with_source(
                 ErrorKind::StateError,
                 "publish lock marker",
