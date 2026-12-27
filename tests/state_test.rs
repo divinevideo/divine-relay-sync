@@ -93,3 +93,19 @@ fn stale_owner_recovery_is_serialized_before_reading_the_marker() {
     });
     assert!(manager.acquire_scope_lock("recover").unwrap().is_some());
 }
+
+#[test]
+fn leftover_marker_with_our_own_pid_is_recovered_under_the_guard() {
+    // A restarted container keeps its hostname and usually its PID, so a
+    // killed run can leave a marker that names the process now starting.
+    let dir = tempdir().unwrap();
+    let manager = StateManager::new(dir.path()).unwrap();
+    let host = hostname::get().unwrap();
+    let marker = format!("{}:{}:0", host.to_string_lossy(), std::process::id());
+    std::fs::write(dir.path().join("restart.lock"), marker).unwrap();
+
+    let held = manager.acquire_scope_lock("restart").unwrap();
+    assert!(held.is_some());
+    // The same marker contents still block while this process owns the guard.
+    assert!(manager.acquire_scope_lock("restart").unwrap().is_none());
+}

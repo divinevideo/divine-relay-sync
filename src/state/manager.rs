@@ -203,6 +203,8 @@ impl StateManager {
     }
 
     /// A lock is stale only when its local owner is demonstrably dead.
+    /// Call this only while holding the scope guard: a live owner in this
+    /// process would hold that guard, so our own PID names a previous run.
     fn is_lock_stale(lock_path: &Path) -> bool {
         if let Ok(content) = fs::read_to_string(lock_path) {
             // Format: hostname:pid:timestamp
@@ -216,7 +218,7 @@ impl StateManager {
 
                 if lock_hostname == current_hostname {
                     if let Ok(pid) = parts[1].parse::<u32>() {
-                        return !Self::is_process_running(pid);
+                        return pid == std::process::id() || !Self::is_process_running(pid);
                     }
                 }
                 // A remote or unreadable owner is not proof of a stale lock.
