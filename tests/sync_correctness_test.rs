@@ -196,7 +196,7 @@ impl Relay {
                                         "OK",
                                         event.id,
                                         false,
-                                        "blocked: test rejection"
+                                        "blocked: you already have too many events"
                                     ]));
                                 } else if behavior.reject_write_auth_required_once
                                     && !auth_required_rejected

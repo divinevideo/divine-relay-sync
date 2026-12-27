@@ -28,6 +28,14 @@ fn test_parse_relay_error_message() {
         ErrorKind::Duplicate
     );
     assert_eq!(
+        ErrorKind::from_relay_message("blocked: you already have too many events"),
+        ErrorKind::Blocked
+    );
+    assert_eq!(
+        ErrorKind::from_relay_message("you already have too many events"),
+        ErrorKind::Unknown
+    );
+    assert_eq!(
         ErrorKind::from_relay_message("blocked: policy violation"),
         ErrorKind::Blocked
     );

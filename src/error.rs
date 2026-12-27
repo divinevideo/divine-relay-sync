@@ -49,7 +49,7 @@ impl ErrorKind {
     /// Parse error kind from relay OK message reason
     pub fn from_relay_message(msg: &str) -> Self {
         let lower = msg.to_lowercase();
-        if lower.starts_with("duplicate:") || lower.contains("already have") {
+        if lower.starts_with("duplicate:") {
             ErrorKind::Duplicate
         } else if lower.starts_with("blocked:") || lower.starts_with("restricted:") {
             ErrorKind::Blocked
