@@ -2,6 +2,7 @@
 name = "relay-sync"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.89"
 description = "Sync Nostr events between relays using NIP-77 negentropy"
 license = "MIT"
 
@@ -46,10 +47,12 @@ url = "2"
 hostname = "0.4"
 reqwest = { version = "0.12", features = ["json"] }
 futures = "0.3.31"
+tempfile = "3"
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 
 # Platform-specific
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
-tempfile = "3"
+negentropy = "0.4.3"

@@ -34,18 +34,22 @@ pub enum ErrorKind {
 impl ErrorKind {
     /// Whether this error type should be retried
     pub fn is_retryable(&self) -> bool {
+        // AuthRequired is retryable: the SDK authenticates in the background
+        // once challenged but never re-sends the rejected event, so one more
+        // attempt is what completes the publish.
         matches!(
             self,
             ErrorKind::RateLimited
                 | ErrorKind::NetworkError
                 | ErrorKind::RelayDisconnected
+                | ErrorKind::AuthRequired
         )
     }
 
     /// Parse error kind from relay OK message reason
     pub fn from_relay_message(msg: &str) -> Self {
         let lower = msg.to_lowercase();
-        if lower.starts_with("duplicate:") || lower.contains("already have") {
+        if lower.starts_with("duplicate:") {
             ErrorKind::Duplicate
         } else if lower.starts_with("blocked:") || lower.starts_with("restricted:") {
             ErrorKind::Blocked

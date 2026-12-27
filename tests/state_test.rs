@@ -57,3 +57,55 @@ fn test_failure_logging() {
     let failures = manager.load_failures("source.com", "dest.com", &[], &[]).unwrap();
     assert_eq!(failures.len(), 2);
 }
+
+#[cfg(unix)]
+#[test]
+fn stale_owner_recovery_is_serialized_before_reading_the_marker() {
+    use std::sync::Barrier;
+    let dir = tempdir().unwrap();
+    let manager = StateManager::new(dir.path()).unwrap();
+    let marker = dir.path().join("recover.lock");
+    let host = hostname::get().unwrap();
+    let owner = std::process::Command::new("true").spawn().unwrap();
+    let pid = owner.id();
+    assert!(owner.wait_with_output().unwrap().status.success());
+    let stale = format!("{}:{pid}:0", host.to_string_lossy());
+    std::fs::write(&marker, &stale).unwrap();
+
+    // Simulate a first recoverer paused before removing the stale marker.
+    let guard = std::fs::File::create(dir.path().join("recover.guard")).unwrap();
+    guard.try_lock().unwrap();
+    assert!(manager.acquire_scope_lock("recover").unwrap().is_none());
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), stale);
+    drop(guard);
+
+    let start = Barrier::new(2);
+    let attempt = || {
+        start.wait();
+        manager.acquire_scope_lock("recover").unwrap()
+    };
+    std::thread::scope(|scope| {
+        let first = scope.spawn(attempt);
+        let second = attempt();
+        let first = first.join().unwrap();
+        assert_ne!(first.is_some(), second.is_some());
+        assert!(manager.acquire_scope_lock("recover").unwrap().is_none());
+    });
+    assert!(manager.acquire_scope_lock("recover").unwrap().is_some());
+}
+
+#[test]
+fn leftover_marker_with_our_own_pid_is_recovered_under_the_guard() {
+    // A restarted container keeps its hostname and usually its PID, so a
+    // killed run can leave a marker that names the process now starting.
+    let dir = tempdir().unwrap();
+    let manager = StateManager::new(dir.path()).unwrap();
+    let host = hostname::get().unwrap();
+    let marker = format!("{}:{}:0", host.to_string_lossy(), std::process::id());
+    std::fs::write(dir.path().join("restart.lock"), marker).unwrap();
+
+    let held = manager.acquire_scope_lock("restart").unwrap();
+    assert!(held.is_some());
+    // The same marker contents still block while this process owns the guard.
+    assert!(manager.acquire_scope_lock("restart").unwrap().is_none());
+}
