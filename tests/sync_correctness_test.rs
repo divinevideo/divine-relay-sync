@@ -741,7 +741,10 @@ fn active_process_lock_does_not_expire_during_a_long_sync() {
     );
     let marker = dir.path().join(format!("{key}.lock"));
     std::fs::write(&marker, &contents).unwrap();
-    assert!(manager.acquire_scope_lock(key).unwrap().is_none());
+    let error = manager.acquire_scope_lock(key).err().unwrap();
+    // The file name is a hash, so the message has to say which file blocks.
+    assert!(error.message.contains(marker.to_str().unwrap()));
+    assert!(error.message.contains(&contents));
     assert_eq!(std::fs::read_to_string(marker).unwrap(), contents);
 }
 
