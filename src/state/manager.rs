@@ -37,7 +37,7 @@ pub struct SyncState {
 pub struct LockGuard {
     path: PathBuf,
     // Released only after Drop removes the owner marker.
-    _guard: File,
+    guard: File,
 }
 
 impl SyncState {
@@ -281,10 +281,10 @@ impl StateManager {
         match marker.persist_noclobber(&lock_path) {
             Ok(_) => Ok(Some(LockGuard {
                 path: lock_path,
-                _guard: guard,
+                guard,
             })),
             Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
-                // Nobody holds the guard, so this may be a leftover that only a
+                // Nobody else holds the guard, so this may be a leftover only a
                 // person can clear. Its file name is a hash; say which it is.
                 tracing::warn!(
                     "Lock marker {} names owner {}, which cannot be confirmed dead; \
@@ -405,6 +405,9 @@ impl StateManager {
 impl Drop for LockGuard {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+        // Closing the file is not enough: a child process forked meanwhile
+        // shares this lock until it execs. An explicit unlock ends it for both.
+        let _ = self.guard.unlock();
     }
 }
 
